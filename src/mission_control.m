@@ -137,68 +137,230 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
 }
 
 - (void)monitorDesktopChanges {
-    static NSString *lastWindowSignature = nil;
-    static NSMutableArray *knownDesktops = nil;
+    static NSMutableDictionary *lastSignaturesByDisplay = nil;  // DisplayID -> last window signature
+    static NSMutableDictionary *currentDesktopByDisplay = nil;  // DisplayID -> current desktop number (simple counter)
+    static NSMutableDictionary *displayInfo = nil;  // DisplayID -> display info (resolution, etc)
+    static NSMutableDictionary *switchCountByDisplay = nil;  // DisplayID -> number of switches
+    static BOOL firstRun = YES;
+    static NSTimeInterval lastChangeTime = 0;
+    static BOOL missionControlJustChanged = NO;
+    static NSTimeInterval missionControlChangeTime = 0;
     
-    if (!knownDesktops) {
-        knownDesktops = [NSMutableArray array];
+    if (!lastSignaturesByDisplay) {
+        lastSignaturesByDisplay = [NSMutableDictionary dictionary];
+        currentDesktopByDisplay = [NSMutableDictionary dictionary];
+        displayInfo = [NSMutableDictionary dictionary];
+        switchCountByDisplay = [NSMutableDictionary dictionary];
+        
+        // Listen for Mission Control state changes
+        [[NSNotificationCenter defaultCenter] addObserverForName:@"MissionControlStateChanged"
+                                                          object:nil
+                                                           queue:nil
+                                                      usingBlock:^(NSNotification *note) {
+            BOOL isActive = [note.object boolValue];
+            missionControlJustChanged = YES;
+            missionControlChangeTime = [[NSDate date] timeIntervalSince1970];
+            
+            if (isActive) {
+                // Mission Control just activated - wait a moment then reset signatures
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.5 * NSEC_PER_SEC), 
+                             dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    // Clear last signatures to reset baseline
+                    [lastSignaturesByDisplay removeAllObjects];
+                });
+            }
+        }];
     }
     
     while (true) {
         @autoreleasepool {
+            // Get all screens
+            NSArray *screens = [NSScreen screens];
+            
+            // Print display info on first run
+            if (firstRun) {
+                printf("Connected Displays:\n");
+                for (NSScreen *screen in screens) {
+                    NSDictionary *deviceDescription = [screen deviceDescription];
+                    NSNumber *screenNumber = deviceDescription[@"NSScreenNumber"];
+                    CGDirectDisplayID displayID = [screenNumber unsignedIntValue];
+                    CGSize screenSize = screen.frame.size;
+                    
+                    printf("Display ID: %u | Resolution: %.0fx%.0f\n", 
+                           displayID, screenSize.width, screenSize.height);
+                    
+                    // Store display info
+                    NSString *displayIDStr = [NSString stringWithFormat:@"%u", displayID];
+                    displayInfo[displayIDStr] = @{
+                        @"width": @(screenSize.width),
+                        @"height": @(screenSize.height)
+                    };
+                }
+                printf("\nDisplay ID | Resolution | Event\n");
+                printf("--------------------------------\n");
+                fflush(stdout);
+                firstRun = NO;
+            }
+            
             // Get windows and check for space changes
             CFArrayRef windowList = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
             NSArray *windows = (__bridge NSArray *)windowList;
             
-            // Build a signature of current visible windows (excluding Mission Control windows)
-            NSMutableArray *appWindows = [NSMutableArray array];
+            // Collect all changes in this iteration
+            NSMutableArray *changes = [NSMutableArray array];
             
-            for (NSDictionary *window in windows) {
-                NSString *ownerName = window[(NSString *)kCGWindowOwnerName];
-                NSNumber *windowID = window[(NSString *)kCGWindowNumber];
-                NSNumber *layer = window[(NSString *)kCGWindowLayer];
+            // Process each display separately
+            for (NSScreen *screen in screens) {
+                // Get CGDirectDisplayID for this screen
+                NSDictionary *deviceDescription = [screen deviceDescription];
+                NSNumber *screenNumber = deviceDescription[@"NSScreenNumber"];
+                CGDirectDisplayID displayID = [screenNumber unsignedIntValue];
+                NSString *displayIDStr = [NSString stringWithFormat:@"%u", displayID];
                 
-                // Skip Dock windows and system UI elements, focus on actual app windows
-                if (![ownerName isEqualToString:@"Dock"] && 
-                    ![ownerName isEqualToString:@"Window Server"] &&
-                    ![ownerName isEqualToString:@"SystemUIServer"] &&
-                    ![ownerName isEqualToString:@"Control Center"] &&
-                    [layer intValue] == 0 && // Normal window layer
-                    windowID) {
-                    [appWindows addObject:windowID];
+                // Build signature of windows on this specific display
+                NSMutableArray *windowsOnDisplay = [NSMutableArray array];
+                
+                // Get display bounds for debugging
+                CGRect displayBounds = CGDisplayBounds(displayID);
+                
+                for (NSDictionary *window in windows) {
+                    NSString *ownerName = window[(NSString *)kCGWindowOwnerName];
+                    NSString *windowName = window[(NSString *)kCGWindowName];
+                    NSNumber *windowID = window[(NSString *)kCGWindowNumber];
+                    NSNumber *layer = window[(NSString *)kCGWindowLayer];
+                    NSDictionary *bounds = window[(NSString *)kCGWindowBounds];
+                    
+                    // Skip system UI elements
+                    if (![ownerName isEqualToString:@"Dock"] && 
+                        ![ownerName isEqualToString:@"Window Server"] &&
+                        ![ownerName isEqualToString:@"SystemUIServer"] &&
+                        ![ownerName isEqualToString:@"Control Center"] &&
+                        [layer intValue] == 0 && windowID && bounds) {
+                        
+                        CGFloat x = [bounds[@"X"] floatValue];
+                        CGFloat y = [bounds[@"Y"] floatValue];
+                        CGFloat width = [bounds[@"Width"] floatValue];
+                        CGFloat height = [bounds[@"Height"] floatValue];
+                        
+                        // Check if window is on this display
+                        // Use CGDirectDisplayBounds which matches CGWindow coordinate system
+                        CGRect displayBounds = CGDisplayBounds(displayID);
+                        CGPoint windowCenter = CGPointMake(x + width/2, y + height/2);
+                        
+                        if (CGRectContainsPoint(displayBounds, windowCenter)) {
+                            // Create a stable identifier using app name and window title (not window ID which can change)
+                            NSString *stableID = [NSString stringWithFormat:@"%@:%@", 
+                                                 ownerName ?: @"Unknown", 
+                                                 windowName ?: @"Untitled"];
+                            [windowsOnDisplay addObject:stableID];
+                        }
+                    }
                 }
-            }
-            
-            // Sort for consistent comparison
-            [appWindows sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
-                return [a compare:b];
-            }];
-            
-            NSString *currentSignature = [appWindows componentsJoinedByString:@","];
-            
-            if (lastWindowSignature && ![lastWindowSignature isEqualToString:currentSignature]) {
-                // Desktop has changed
-                printf("Desktop switched\n");
                 
-                // Find or assign desktop number
-                NSInteger desktopNum = [knownDesktops indexOfObject:currentSignature];
-                if (desktopNum == NSNotFound) {
-                    [knownDesktops addObject:currentSignature];
-                    desktopNum = knownDesktops.count - 1;
+                // Sort for consistent comparison
+                [windowsOnDisplay sortUsingSelector:@selector(compare:)];
+                
+                NSString *currentSignature = [windowsOnDisplay componentsJoinedByString:@","];
+                NSString *lastSignature = lastSignaturesByDisplay[displayIDStr];
+                
+                if (lastSignature && ![lastSignature isEqualToString:currentSignature]) {
+                    // Desktop changed on this display
+                    
+                    // Increment switch count for this display
+                    NSNumber *switchCount = switchCountByDisplay[displayIDStr];
+                    NSInteger newCount = switchCount ? [switchCount integerValue] + 1 : 1;
+                    switchCountByDisplay[displayIDStr] = @(newCount);
+                    
+                    // Record this change
+                    [changes addObject:@{
+                        @"displayID": @(displayID),
+                        @"switchNumber": @(newCount),
+                        @"signature": currentSignature
+                    }];
                 }
                 
-                printf("  Current Desktop: %ld\n", (long)desktopNum);
-                fflush(stdout);
+                if (!lastSignature) {
+                    // First run for this display - initialize
+                    switchCountByDisplay[displayIDStr] = @(0);
+                }
+                
+                // Update last signature for this display
+                lastSignaturesByDisplay[displayIDStr] = currentSignature;
             }
             
-            if (!lastWindowSignature) {
-                // First run - record initial desktop
-                [knownDesktops addObject:currentSignature];
-                printf("Initial Desktop: 0\n");
-                fflush(stdout);
+            // Process collected changes
+            NSTimeInterval currentTime = [[NSDate date] timeIntervalSince1970];
+            
+            // Collect changes over a short window to handle transitions
+            static NSMutableArray *pendingChanges = nil;
+            static NSTimeInterval changeWindowStart = 0;
+            
+            if (!pendingChanges) {
+                pendingChanges = [NSMutableArray array];
             }
             
-            lastWindowSignature = currentSignature;
+            // Add new changes to pending
+            if (changes.count > 0) {
+                if (pendingChanges.count == 0) {
+                    changeWindowStart = currentTime;
+                }
+                [pendingChanges addObjectsFromArray:changes];
+            }
+            
+            // Process pending changes after a settle period
+            BOOL shouldProcess = pendingChanges.count > 0 && 
+                                (currentTime - changeWindowStart) > 0.5 &&
+                                changes.count == 0;  // No new changes this iteration
+            
+            if (shouldProcess) {
+                // Get mouse position to determine which display actually changed
+                NSPoint mouseLocation = [NSEvent mouseLocation];
+                CGDirectDisplayID mouseDisplay = 0;
+                
+                // Find which display contains the mouse
+                uint32_t displayCount = 0;
+                CGGetActiveDisplayList(0, NULL, &displayCount);
+                if (displayCount > 0) {
+                    CGDirectDisplayID *displays = malloc(displayCount * sizeof(CGDirectDisplayID));
+                    CGGetActiveDisplayList(displayCount, displays, &displayCount);
+                    
+                    for (uint32_t i = 0; i < displayCount; i++) {
+                        CGRect bounds = CGDisplayBounds(displays[i]);
+                        // Convert NSPoint to CGPoint (flip Y coordinate)
+                        CGPoint cgMouseLocation = CGPointMake(mouseLocation.x, 
+                                                             CGDisplayPixelsHigh(CGMainDisplayID()) - mouseLocation.y);
+                        
+                        if (CGRectContainsPoint(bounds, cgMouseLocation)) {
+                            mouseDisplay = displays[i];
+                            break;
+                        }
+                    }
+                    free(displays);
+                }
+                
+                // Only report the change for the display with the mouse
+                if (mouseDisplay > 0) {
+                    // Check if any pending changes are for the mouse display
+                    for (NSDictionary *change in pendingChanges) {
+                        CGDirectDisplayID changeDisplay = [change[@"displayID"] unsignedIntValue];
+                        
+                        if (changeDisplay == mouseDisplay) {
+                            NSString *displayIDStr = [NSString stringWithFormat:@"%u", changeDisplay];
+                            NSDictionary *info = displayInfo[displayIDStr];
+                            printf("Display %u | %.0fx%.0f | Desktop Switch\n", 
+                                   changeDisplay,
+                                   [info[@"width"] doubleValue],
+                                   [info[@"height"] doubleValue]);
+                            fflush(stdout);
+                            break;  // Only report once per transition
+                        }
+                    }
+                }
+                
+                // Clear pending changes
+                [pendingChanges removeAllObjects];
+                lastChangeTime = currentTime;
+            }
             
             CFRelease(windowList);
             [NSThread sleepForTimeInterval:0.2];
@@ -214,7 +376,6 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
             NSArray *windows = (__bridge NSArray *)windowList;
             
             BOOL foundMissionControl = NO;
-            
             
             for (NSDictionary *window in windows) {
                 NSString *ownerName = window[(NSString *)kCGWindowOwnerName];
@@ -240,9 +401,13 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
                             foundMissionControl = YES;
                             
                             if (!self.missionControlActive) {
-                                printf("Mission Control activated\n");
+                                printf("All Displays | All Resolutions | All Desktops | Mission Control Active\n");
                                 fflush(stdout);
                                 self.missionControlActive = YES;
+                                
+                                // Signal to reset signatures after Mission Control activates
+                                [[NSNotificationCenter defaultCenter] postNotificationName:@"MissionControlStateChanged" 
+                                                                                    object:@(YES)];
                             }
                             break;
                         }
@@ -251,9 +416,13 @@ CGEventRef eventCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef eve
             }
             
             if (!foundMissionControl && self.missionControlActive) {
-                printf("Mission Control deactivated\n");
+                printf("All Displays | All Resolutions | All Desktops | Mission Control Inactive\n");
                 fflush(stdout);
                 self.missionControlActive = NO;
+                
+                // Signal to reset signatures after Mission Control exits
+                [[NSNotificationCenter defaultCenter] postNotificationName:@"MissionControlStateChanged" 
+                                                                    object:@(NO)];
             }
             
             CFRelease(windowList);
