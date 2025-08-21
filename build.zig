@@ -19,6 +19,10 @@ pub fn build(b: *std.Build) void {
         .file = b.path("src/desktop_monitor.m"),
         .flags = &.{"-fobjc-arc"},
     });
+    exe.addCSourceFile(.{
+        .file = b.path("src/display_info.m"),
+        .flags = &.{"-fobjc-arc"},
+    });
     
     exe.addIncludePath(b.path("src"));
     
