@@ -5,6 +5,8 @@ const c = @cImport({
 
 pub const Display = struct {
     id: u32,
+    x: i32,
+    y: i32,
     width: u32,
     height: u32,
     is_main: bool,
@@ -49,9 +51,11 @@ pub const DisplayInfo = struct {
         // Convert C structs to Zig structs
         const displays = displays_ptr[0..display_count];
         for (displays) |d| {
-            const name = try self.assignDisplayName(d.id, d.width, d.height, d.is_main);
+            const name = try self.assignDisplayName(d.id, d.x, d.y, d.width, d.height, d.is_main);
             try self.displays.append(.{
                 .id = d.id,
+                .x = d.x,
+                .y = d.y,
                 .width = d.width,
                 .height = d.height,
                 .is_main = d.is_main,
@@ -67,18 +71,19 @@ pub const DisplayInfo = struct {
         }.lessThan);
     }
 
-    fn assignDisplayName(self: *DisplayInfo, id: u32, width: u32, height: u32, is_main: bool) ![]const u8 {
-        // Assign friendly names based on resolution and position
+    fn assignDisplayName(self: *DisplayInfo, id: u32, x: i32, _: i32, width: u32, height: u32, is_main: bool) ![]const u8 {
+        // Assign friendly names based on position
+        _ = width;
+        _ = height;
+        _ = id;
         if (is_main) {
             return try self.allocator.dupe(u8, "Main");
-        } else if (width == 1728 and height == 1117) {
-            return try self.allocator.dupe(u8, "Laptop");
-        } else if (width == 1080 and height == 1920) {
-            return try self.allocator.dupe(u8, "Vertical");
-        } else if (width > height) {
-            return try std.fmt.allocPrint(self.allocator, "External-{d}", .{id});
+        } else if (x < 0) {
+            return try self.allocator.dupe(u8, "Left");
+        } else if (x > 0) {
+            return try self.allocator.dupe(u8, "Right");
         } else {
-            return try std.fmt.allocPrint(self.allocator, "Display-{d}", .{id});
+            return try self.allocator.dupe(u8, "Center");
         }
     }
 
@@ -86,14 +91,16 @@ pub const DisplayInfo = struct {
         const stdout = std.io.getStdOut().writer();
         
         try stdout.print("Connected Displays:\n", .{});
-        try stdout.print("ID       | Name         | Resolution  | Type\n", .{});
-        try stdout.print("---------|--------------|-------------|----------\n", .{});
+        try stdout.print("ID       | Name         | Position       | Resolution  | Type\n", .{});
+        try stdout.print("---------|--------------|----------------|-------------|----------\n", .{});
         
         for (self.displays.items) |display| {
             const type_str = if (display.is_main) "Main" else "Extended";
-            try stdout.print("{d:8} | {s:12} | {d:5}x{d:<5} | {s}\n", .{
+            try stdout.print("{d:8} | {s:12} | ({d:5},{d:5}) | {d:5}x{d:<5} | {s}\n", .{
                 display.id,
                 display.name,
+                display.x,
+                display.y,
                 display.width,
                 display.height,
                 type_str,
@@ -109,9 +116,11 @@ pub const DisplayInfo = struct {
         try writer.print("# --------------------\n", .{});
         
         for (self.displays.items) |display| {
-            try writer.print("# Display {d}: {s} ({d}x{d})", .{
+            try writer.print("# Display {d}: {s} at ({d},{d}) size {d}x{d}", .{
                 display.id,
                 display.name,
+                display.x,
+                display.y,
                 display.width,
                 display.height,
             });

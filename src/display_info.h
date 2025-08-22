@@ -6,6 +6,8 @@
 
 typedef struct {
     uint32_t id;
+    int32_t x;
+    int32_t y;
     uint32_t width;
     uint32_t height;
     bool is_main;

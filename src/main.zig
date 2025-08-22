@@ -3,6 +3,7 @@ const desktop_config = @import("desktop_config.zig");
 const display_info = @import("display_info.zig");
 const c = @cImport({
     @cInclude("mission_control.h");
+    @cInclude("state.h");
 });
 
 const Command = enum {
@@ -25,7 +26,7 @@ pub fn main() !void {
     const stdout = std.io.getStdOut().writer();
 
     // Parse command
-    const command = if (args.len > 1) blk: {
+    const command = if (args.len > 1 and !std.mem.eql(u8, args[1], "-t")) blk: {
         if (std.mem.eql(u8, args[1], "list")) {
             break :blk Command.list;
         } else if (std.mem.eql(u8, args[1], "name")) {
@@ -45,8 +46,22 @@ pub fn main() !void {
 
     switch (command) {
         .monitor => {
-            try stdout.print("MissionWatch started\n", .{});
-            try stdout.print("Initializing displays...\n\n", .{});
+            // Check for -t flag
+            const use_tui = args.len > 1 and std.mem.eql(u8, args[1], "-t");
+            
+            if (use_tui) {
+                try stdout.print("MissionWatch TUI Mode (Development)\n", .{});
+                try stdout.print("===================================\n\n", .{});
+                
+                // Register state callback
+                c.register_state_callback(&state_callback);
+                
+                // Trigger initial state
+                c.notify_state_change(c.EVENT_INITIAL_STATE);
+            } else {
+                try stdout.print("MissionWatch started\n", .{});
+                try stdout.print("Initializing displays...\n\n", .{});
+            }
             
             // Initialize desktop config
             var config = try desktop_config.DesktopConfig.init(allocator);
@@ -111,6 +126,7 @@ fn printHelp() !void {
         \\
         \\Usage:
         \\  missionwatch                          Start monitoring (default)
+        \\  missionwatch -t                       Start in TUI mode (development)
         \\  missionwatch list                     List all desktops and their names
         \\  missionwatch displays                  Show connected display information
         \\  missionwatch genconfig                 Regenerate config with display info
@@ -119,6 +135,7 @@ fn printHelp() !void {
         \\
         \\Examples:
         \\  missionwatch                          # Start monitoring
+        \\  missionwatch -t                       # Start with TUI
         \\  missionwatch list                     # Show all desktops
         \\  missionwatch displays                  # Show display IDs and resolutions
         \\  missionwatch genconfig                 # Update config with display info
@@ -127,4 +144,44 @@ fn printHelp() !void {
         \\Configuration is stored in ~/.missionwatch
         \\
     , .{});
+}
+
+// State callback for TUI mode
+fn state_callback(event_type: c.EventType, state_ptr: [*c]const c.SystemState) callconv(.C) void {
+    if (state_ptr == null) return;
+    const state = state_ptr[0];
+    
+    const stdout = std.io.getStdOut().writer();
+    
+    // Print event header
+    stdout.print("\n=== State Update: {s} ===\n", .{c.event_type_to_string(event_type)}) catch return;
+    
+    // Print each display's state
+    var i: u32 = 0;
+    while (i < state.display_count) : (i += 1) {
+        const display = state.displays[i];
+        
+        // Format display line  
+        const name_slice = std.mem.sliceTo(&display.display_name, 0);
+        stdout.print("Display {d} ({s:8}): Desktop {d} of {d}", .{
+            display.display_id,
+            if (name_slice.len > 8) name_slice[0..8] else name_slice,
+            display.current_desktop,
+            display.desktop_count,
+        }) catch return;
+        
+        // Mark active display
+        if (display.display_id == state.active_display_id) {
+            stdout.print(" [ACTIVE]", .{}) catch return;
+        }
+        
+        stdout.print("\n", .{}) catch return;
+    }
+    
+    // Print Mission Control state
+    stdout.print("Mission Control: {s}\n", .{
+        if (state.mission_control_active) "Active" else "Inactive"
+    }) catch return;
+    
+    stdout.print("\n", .{}) catch return;
 }

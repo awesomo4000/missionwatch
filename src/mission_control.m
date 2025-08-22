@@ -4,6 +4,10 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include "mission_control.h"
 #import "desktop_monitor.h"
+#include "state.h"
+
+// Global mission control state for state.m to read
+bool g_mission_control_active = false;
 
 @interface MissionControlObserver : NSObject
 @property (nonatomic, strong) NSRunningApplication *dockApp;
@@ -102,6 +106,7 @@
                 printf("Display %u | %.0fx%.0f | Desktop Switch\n", 
                        mouseDisplay, displaySize.width, displaySize.height);
                 fflush(stdout);
+                notify_desktop_switch(mouseDisplay);
                 break;
             }
         }
@@ -150,6 +155,8 @@
                                 printf("All Displays | All Resolutions | All Desktops | Mission Control Active\n");
                                 fflush(stdout);
                                 self.missionControlActive = YES;
+                                g_mission_control_active = true;
+                                notify_state_change(EVENT_MISSION_CONTROL_ACTIVE);
                                 
                                 // Signal to reset signatures after Mission Control activates
                                 [[NSNotificationCenter defaultCenter] postNotificationName:@"MissionControlStateChanged" 
@@ -165,6 +172,8 @@
                 printf("All Displays | All Resolutions | All Desktops | Mission Control Inactive\n");
                 fflush(stdout);
                 self.missionControlActive = NO;
+                g_mission_control_active = false;
+                notify_state_change(EVENT_MISSION_CONTROL_INACTIVE);
                 
                 // Signal to reset signatures after Mission Control exits
                 [[NSNotificationCenter defaultCenter] postNotificationName:@"MissionControlStateChanged" 

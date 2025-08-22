@@ -26,9 +26,14 @@ DisplayInfoC* get_display_info(uint32_t* count) {
             NSNumber *screenNumber = deviceDescription[@"NSScreenNumber"];
             CGDirectDisplayID displayID = [screenNumber unsignedIntValue];
             
+            // Get display bounds for position
+            CGRect bounds = CGDisplayBounds(displayID);
+            
             displays[i].id = displayID;
-            displays[i].width = (uint32_t)screen.frame.size.width;
-            displays[i].height = (uint32_t)screen.frame.size.height;
+            displays[i].x = (int32_t)bounds.origin.x;
+            displays[i].y = (int32_t)bounds.origin.y;
+            displays[i].width = (uint32_t)bounds.size.width;
+            displays[i].height = (uint32_t)bounds.size.height;
             displays[i].is_main = (displayID == mainDisplayID);
         }
         

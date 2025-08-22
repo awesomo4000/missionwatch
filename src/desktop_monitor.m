@@ -1,6 +1,7 @@
 #import "desktop_monitor.h"
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include "state.h"
 
 @interface DesktopMonitor ()
 @property (nonatomic) BOOL isPolling;
@@ -165,6 +166,7 @@
            [spaceID intValue],
            (unsigned long)totalCount);
     fflush(stdout);
+    notify_state_change(EVENT_DESKTOP_ADDED);
 }
 
 - (void)reportDesktopRemoved:(NSNumber *)spaceID 
@@ -176,6 +178,7 @@
            [spaceID intValue],
            (unsigned long)totalCount);
     fflush(stdout);
+    notify_state_change(EVENT_DESKTOP_REMOVED);
 }
 
 - (void)reportInitialDesktopCount:(NSUInteger)count 
